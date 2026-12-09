@@ -30,8 +30,7 @@ namespace Spe.Client.Applications.UploadFile
             base.OnLoad(e);
             if (MaxRequestLengthExceeded)
             {
-                HttpContext.Current.Response.Write(
-                    "<html><head><script type=\"text/JavaScript\" language=\"javascript\">window.top.scForm.getTopModalDialog().frames[0].scForm.postRequest(\"\", \"\", \"\", 'ShowFileTooBig()')</script></head><body>Done</body></html>");
+                WriteCallback("ShowFileTooBig");
             }
             else
             {
@@ -113,16 +112,11 @@ namespace Spe.Client.Applications.UploadFile
                     }
                     if (!string.IsNullOrEmpty(uploadArgs.ErrorText))
                         return;
-                    HttpContext.Current.Response.Write(
-                        "<html><head><script type=\"text/JavaScript\" language=\"javascript\">window.top.scForm.getTopModalDialog().frames[0].scForm.postRequest(\"\", \"\", \"\", 'EndUploading(\"" +
-                        StringUtil.EscapeJavascriptString(fileName) + "\")')</script></head><body>Done</body></html>");
+                    WriteCallback("EndUploading", fileName);
                 }
                 catch (OutOfMemoryException)
                 {
-                    HttpContext.Current.Response.Write(
-                        "<html><head><script type=\"text/JavaScript\" language=\"javascript\">window.top.scForm.getTopModalDialog().frames[0].scForm.postRequest(\"\", \"\", \"\", 'ShowFileTooBig(" +
-                        StringUtil.EscapeJavascriptString(Request.Files[0].FileName) +
-                        ")')</script></head><body>Done</body></html>");
+                    WriteCallback("ShowFileTooBig", Request.Files[0].FileName);
                 }
                 catch (Exception ex)
                 {
@@ -131,28 +125,21 @@ namespace Spe.Client.Applications.UploadFile
                         ex = ex.InnerException;
                     }
                     if (ex is OutOfMemoryException)
-                        HttpContext.Current.Response.Write(
-                            "<html><head><script type=\"text/JavaScript\" language=\"javascript\">window.top.scForm.getTopModalDialog().frames[0].scForm.postRequest(\"\", \"\", \"\", 'ShowFileTooBig(" +
-                            StringUtil.EscapeJavascriptString(Request.Files[0].FileName) +
-                            ")')</script></head><body>Done</body></html>");
+                        WriteCallback("ShowFileTooBig", Request.Files[0].FileName);
                     else
-                    {
-                        var message = ex.Message.Replace("\"", "").Replace("'", "");
-                        HttpContext.Current.Response.Write(
-                            "<html><head><script type=\"text/JavaScript\" language=\"javascript\">window.top.scForm.getTopModalDialog().frames[0].scForm.postRequest(\"\", \"\", \"\", 'ShowError(" +
-                            StringUtil.EscapeJavascriptString(message) +
-                            ")')</script></head><body>Done</body></html>");
-                    }
+                        WriteCallback("ShowError", ex.Message);
                 }
             }
         }
-        
+
         private static void CancelFailedValidation(string errorText)
-        { 
-            HttpContext.Current.Response.Write(
-                "<html><head><script type=\"text/JavaScript\" language=\"javascript\">window.top.scForm.getTopModalDialog().frames[0].scForm.postRequest(\"\", \"\", \"\", 'ShowValidationError(" +
-                StringUtil.EscapeJavascriptString(Translate.Text(errorText)) +
-                ")')</script></head><body>Done</body></html>");
+        {
+            WriteCallback("ShowValidationError", Translate.Text(errorText));
+        }
+
+        private static void WriteCallback(string method, string argument = null)
+        {
+            HttpContext.Current.Response.Write(UploadCallbackScript.Build(method, argument));
         }
 
     }

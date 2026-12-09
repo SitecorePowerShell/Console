@@ -291,6 +291,7 @@
     <Compile Include="Client\Applications\RunnerOutput.cs" />
     <Compile Include="Client\Applications\ScriptRunner.cs" />
     <Compile Include="Client\Applications\UploadFile\PowerShellUploadFileForm.cs" />
+    <Compile Include="Client\Applications\UploadFile\UploadCallbackScript.cs" />
     <Compile Include="Client\Applications\UploadFile\PowerShellUploadFilePage2.cs">
       <SubType>ASPXCodeBehind</SubType>
     </Compile>
