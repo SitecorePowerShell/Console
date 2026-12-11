@@ -132,3 +132,31 @@ Assert-True (-not ($warningTextRC -like "*session-not-owned*")) "No session-owne
 $outputTextRC = ($capturedRC | ForEach-Object { [string]$_ }) -join " | "
 Assert-True ($outputTextRC -like "*RC_JOB_OK*") "Wait returned the job output via Receive-ScriptSession"
 Assert-True ($swRC.Elapsed.TotalSeconds -lt 15) "Wait completed within long-poll window"
+
+# ============================================================================
+#  Test Group 4: Unknown job id surfaces a non-terminating ObjectNotFound error
+# ============================================================================
+Write-Host "`n  [Test Group 4: Wait-RemoteScriptSession With Unknown Job Id]" -ForegroundColor White
+
+$sessionNF = New-ScriptSession -Username "sitecore\admin" -SharedSecret $sharedSecret -ConnectionUri $protocolHost
+$unknownId = [guid]::NewGuid().ToString()
+$nfErrors = $null
+$nfOutput = Wait-RemoteScriptSession -Session $sessionNF -Id $unknownId `
+    -ErrorAction SilentlyContinue -ErrorVariable nfErrors
+Stop-ScriptSession -Session $sessionNF -ErrorAction SilentlyContinue
+
+Assert-True ($null -eq $nfOutput) "Unknown job id returns no output"
+Assert-Equal @($nfErrors).Count 1 "Unknown job id writes exactly one error"
+Assert-Equal ([string]$nfErrors[0].CategoryInfo.Category) "ObjectNotFound" "Error category is ObjectNotFound"
+Assert-True ([string]$nfErrors[0] -like "*$unknownId*") "Error message names the job id"
+Assert-True ($nfErrors[0].FullyQualifiedErrorId -like "JobNotFound,*") "Error id is JobNotFound"
+
+# ============================================================================
+#  Test Group 5: Every Wait-RemoteScriptSession parameter has help text
+# ============================================================================
+Write-Host "`n  [Test Group 5: Wait-RemoteScriptSession Parameter Help]" -ForegroundColor White
+
+$help = Get-Help Wait-RemoteScriptSession -Full
+$undocumented = @($help.parameters.parameter | Where-Object { -not ($_.description | Out-String).Trim() } |
+    ForEach-Object { $_.name })
+Assert-Equal $undocumented.Count 0 "All parameters have help (missing: $($undocumented -join ', '))"
