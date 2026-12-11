@@ -25,7 +25,7 @@ function Invoke-RemoteWait {
             Server-side hold time. Clamped server-side to 1..60. Default 30.
 
         .PARAMETER MaxRetries
-            Number of retries on 429/503 before giving up. Default 2.
+            Number of retries on 429/502/503 before giving up. Default 2.
 
         .PARAMETER Cursor
             Opaque server-issued cursor that tells the wait endpoint where to
