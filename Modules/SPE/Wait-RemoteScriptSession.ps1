@@ -70,15 +70,17 @@ function Invoke-WaitLongPollIteration {
         TimeoutSeconds = $WaitTimeoutSeconds
         MaxRetries     = $MaxRetries
     }
-    if ($WantsStreams -and $Cursor) { $waitArgs['Cursor'] = $Cursor }
-    elseif ($WantsStreams)          { $waitArgs['Cursor'] = '' }
+    # Always resume from the last cursor: without one the server replays the buffer
+    # from offset 0 and answers immediately, so the loop would spin.
+    $waitArgs['Cursor'] = [string]$Cursor
     $wait = Invoke-RemoteWait @waitArgs
 
     if ($wait.NotSupported) {
         Write-Verbose "Server does not support /-/script/wait/ for job $($Id). Falling back to legacy polling."
         return [PSCustomObject]@{ Action = 'Fallback'; Cursor = $Cursor; LastDropped = $LastDropped }
     }
-    if ($wait.Status -like 'HttpError_*') {
+    # A non-JSON body (proxy or WAF page) carries IsDone=$true; receiving would remove a running job.
+    if ($wait.Status -like 'HttpError_*' -or $wait.Status -eq 'MalformedResponse') {
         Write-Warning "Stopped polling job $($Id). Long-poll returned $($wait.Status)."
         return [PSCustomObject]@{ Action = 'Stop'; Cursor = $Cursor; LastDropped = $LastDropped }
     }
@@ -98,9 +100,9 @@ function Invoke-WaitLongPollIteration {
     Write-Verbose "Polling job $($Id). Status : $($wait.Status). Elapsed : $($wait.ElapsedSeconds)s."
 
     $newCursor = $Cursor
+    if ($wait.Cursor) { $newCursor = $wait.Cursor }
     $newDropped = $LastDropped
     if ($WantsStreams) {
-        if ($wait.Cursor) { $newCursor = $wait.Cursor }
         if ($wait.DroppedCount -gt $LastDropped) {
             $delta     = $wait.DroppedCount - $LastDropped
             # droppedRate / droppedSize are running totals from the server. Older
@@ -122,6 +124,7 @@ function Invoke-WaitLongPollIteration {
     return [PSCustomObject]@{
         Action      = 'Result'
         IsDone      = [bool]$wait.IsDone
+        Status      = [string]$wait.Status
         Cursor      = $newCursor
         LastDropped = $newDropped
     }
@@ -164,10 +167,21 @@ function Invoke-WaitLegacyPollIteration {
 function Wait-RemoteScriptSession {
         <#
         .SYNOPSIS
-            Polls for the specified job until it has completed.
+            Waits for the specified job to complete and returns its output.
 
         .DESCRIPTION
-            The Wait-RemoteScriptSession command waits for a ScriptSession to complete processing.
+            The Wait-RemoteScriptSession command waits for a ScriptSession to complete processing,
+            then returns its output. Against SPE 9.0 and later it long-polls the /-/script/wait/
+            endpoint and can stream the job's verbose, information, progress, warning and error
+            records through the -On* callbacks while it runs. Against older servers it falls back
+            to polling every -Delay seconds.
+
+            Without any -On* script block or -Cursor, stream records the server returns are
+            discarded. Pipeline output is always returned when the job finishes.
+
+            Against SPE 9.0 and later, if the server does not know the job id (a typo, an expired
+            session, or a job lost in an application pool recycle), the command writes a
+            non-terminating ObjectNotFound error with the error id JobNotFound.
 
         .PARAMETER Session
             The ScriptSession object to poll.
@@ -176,11 +190,61 @@ function Wait-RemoteScriptSession {
             The id of the asynchronous job returned when calling Invoke-RemoteScript with the -AsJob switch.
 
         .PARAMETER Delay
-            The polling interval in seconds.
+            Seconds between polls when the server does not support the 9.0 wait endpoint
+            (/-/script/wait/ returns 404 and the command falls back to legacy polling).
+            Also sets the jitter cap after a connection error (a random pause between
+            0.1 and 2 x Delay seconds). Not used for normal long-poll waits, except to
+            space out retries after a connection error. Default 1.
+
+        .PARAMETER Raw
+            Returns the job output as raw text instead of deserialized objects when
+            receiving the final results.
+
+        .PARAMETER MaxRetries
+            Retries on HTTP 429, 502 or 503 for each wait and receive request, honoring
+            Retry-After up to 10 seconds (0..10, default 2).
+
+        .PARAMETER WaitTimeoutSeconds
+            How long the server holds each wait request before answering (1..60, default 30).
+
+        .PARAMETER OnVerbose
+            Script block called once per Verbose record written by the job. Receives
+            a PSCustomObject with Stream, Sequence, TimeUtc and Message.
+
+        .PARAMETER OnInformation
+            Script block called once per Information record (Write-Information,
+            Write-Host). Receives Stream, Sequence, TimeUtc and Message.
+
+        .PARAMETER OnProgress
+            Script block called once per Progress record. Receives Stream, Sequence,
+            TimeUtc, Activity, StatusDescription, PercentComplete, CurrentOperation,
+            SecondsRemaining, ParentActivityId and RecordType.
+
+        .PARAMETER OnWarning
+            Script block called once per Warning record. Receives Stream, Sequence,
+            TimeUtc and Message.
+
+        .PARAMETER OnError
+            Script block called once per non-terminating error (Write-Error, cmdlet
+            WriteError). Receives Stream, Sequence, TimeUtc, Message,
+            FullyQualifiedErrorId, CategoryInfo, PositionMessage and ScriptStackTrace.
+            Terminating errors are not streamed; they surface when the results are
+            received.
+
+        .PARAMETER Cursor
+            Resumes reading the job's stream records from a cursor previously emitted
+            through -OnCursor, so records already seen are not replayed after a wait
+            is interrupted. Passing -Cursor requests stream records even without an
+            -On* callback. Cursors do not survive an application pool recycle: a stale
+            cursor makes the command stop with a warning; run it again without -Cursor.
+
+        .PARAMETER OnCursor
+            Script block called with the new cursor string whenever it advances.
+            Persist the latest value to resume later with -Cursor.
 
         .EXAMPLE
             The following example remotely rebuilds link databases as a job and waits for it to complete.
-            The Invoke-RemoteScript command returns a ScriptSession object.
+            Invoke-RemoteScript -AsJob returns the id of the background script session.
 
             $session = New-ScriptSession -Username admin -SharedSecret $secret -ConnectionUri https://remotesitecore
             $jobId = Invoke-RemoteScript -Session $session -ScriptBlock {
@@ -189,10 +253,24 @@ function Wait-RemoteScriptSession {
                             [Sitecore.Globals]::LinkDatabase.Rebuild($_)
                         }
             } -AsJob
-            Wait-RemoteScriptSession -Session $session -Id $jobId -Delay 5 -Verbose
+            Wait-RemoteScriptSession -Session $session -Id $jobId -Verbose
             Stop-ScriptSession -Session $session
 
-    	.LINK
+        .EXAMPLE
+            The following example shows the job's verbose and progress records while it runs.
+
+            $jobId = Invoke-RemoteScript -Session $session -ScriptBlock {
+                1..5 | ForEach-Object {
+                    Write-Progress -Activity "Processing" -PercentComplete ($_ * 20)
+                    Write-Verbose "Step $_" -Verbose
+                    Start-Sleep -Seconds 1
+                }
+            } -AsJob
+            Wait-RemoteScriptSession -Session $session -Id $jobId `
+                -OnVerbose  { param($r) Write-Host "VERBOSE: $($r.Message)" } `
+                -OnProgress { param($r) Write-Progress -Activity $r.Activity -PercentComplete $r.PercentComplete }
+
+        .LINK
             New-ScriptSession
 
         .LINK
@@ -227,22 +305,6 @@ function Wait-RemoteScriptSession {
         [ValidateRange(1, 60)]
         [int]$WaitTimeoutSeconds = 30,
 
-        # Callbacks for the PowerShell streams emitted by the background
-        # runspace. Each receives one PSCustomObject per record:
-        #   Verbose / Information / Warning -> { Stream, Sequence, TimeUtc, Message }
-        #   Progress                         -> { Stream, Sequence, TimeUtc, Activity,
-        #                                          StatusDescription, PercentComplete,
-        #                                          CurrentOperation, SecondsRemaining,
-        #                                          ParentActivityId, RecordType }
-        #   Error                            -> { Stream, Sequence, TimeUtc, Message,
-        #                                          FullyQualifiedErrorId, CategoryInfo,
-        #                                          PositionMessage, ScriptStackTrace }
-        # OnError fires only for non-terminating errors (Write-Error, cmdlet
-        # WriteError). Terminating exceptions still surface via LastErrors at
-        # post-Idle drain. When none of the -On* scriptblocks is supplied, the
-        # wait endpoint is called without a cursor and any returned stream
-        # records are silently discarded. Output stream still drains via
-        # Receive-ScriptSession at end.
         [Parameter()]
         [scriptblock]$OnVerbose,
 
@@ -258,20 +320,10 @@ function Wait-RemoteScriptSession {
         [Parameter()]
         [scriptblock]$OnError,
 
-        # Resume support: pass an opaque cursor previously emitted via -OnCursor
-        # to start reading the per-session stream-record buffer from that
-        # offset. Useful when a wait was killed (Ctrl+C, network drop, restart)
-        # and you want to avoid replaying records the caller already saw.
-        # Cursors are HMAC-signed with a per-app-domain key that regenerates on
-        # IIS app-pool recycle - a recycled-key cursor returns HTTP 400 and the
-        # cmdlet stops with a warning; re-issue without -Cursor to read from
-        # the head of the (post-recycle) buffer.
+        # Cursors are HMAC-signed with a per-app-domain key; a recycled-key cursor returns HTTP 400.
         [Parameter()]
         [string]$Cursor,
 
-        # Fires whenever the server-issued cursor advances. Pipe the latest
-        # value to a file (or any persistent store) so a follow-up invocation
-        # can pass it via -Cursor to resume.
         [Parameter()]
         [scriptblock]$OnCursor
     )
@@ -312,6 +364,13 @@ function Wait-RemoteScriptSession {
         } else {
             $iter = Invoke-WaitLegacyPollIteration -Session $session -Id $id -MaxRetries $MaxRetries
             if ($iter.Action -eq 'Stop') { break }
+        }
+
+        # Unknown ids get a uniform NotFound reply (no 404) to resist enumeration.
+        if ($iter.IsDone -and $iter.Status -eq 'NotFound') {
+            Write-Error -Message "Job $($id) was not found. It may never have existed, may have expired, or may have been lost in an application pool recycle." `
+                -Category ObjectNotFound -ErrorId 'JobNotFound' -TargetObject $id
+            break
         }
 
         if ($iter.IsDone) {

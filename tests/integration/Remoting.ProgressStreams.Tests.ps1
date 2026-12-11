@@ -189,53 +189,35 @@ Write-Host "`n  [Test Group 6: Cursor Resume]" -ForegroundColor White
 
 $session6 = New-ScriptSession -Username "sitecore\admin" -SharedSecret $sharedSecret -ConnectionUri $protocolHost
 
-# Six verbose records spaced so the long-poll batches at least twice. The
-# script-session record buffer is read non-destructively, so a follow-up wait
-# against the same session can replay or resume from any prior cursor as long
-# as the session has not been stopped.
+# A completed wait removes the job session, so the interrupted pass is one low-level wait.
 $jobId6 = Invoke-RemoteScript -Session $session6 -ScriptBlock {
     1..6 | ForEach-Object {
         Write-Verbose "v-$_" -Verbose
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Milliseconds 750
     }
     "RESUME_DONE"
 } -AsJob -Raw
 
-$firstPass     = New-Object System.Collections.Generic.List[object]
-$cursorsSeen   = New-Object System.Collections.Generic.List[string]
+$firstPass = & (Get-Module SPE) {
+    param($s, $id) Invoke-RemoteWait -Session $s -JobId $id -Cursor '' -TimeoutSeconds 30
+} $session6 $jobId6
+$firstRecords = @($firstPass.Streams | Where-Object { $_.stream -eq 'verbose' })
+
+Assert-True (-not $firstPass.IsDone) "Interrupted first pass returned while the job was still running"
+Assert-True ($firstRecords.Count -ge 1) "Interrupted first pass received at least one record"
+Assert-True (-not [string]::IsNullOrEmpty($firstPass.Cursor)) "Interrupted first pass returned a cursor"
+
+$resumed     = New-Object System.Collections.Generic.List[object]
+$cursorsSeen = New-Object System.Collections.Generic.List[string]
 $output6 = Wait-RemoteScriptSession -Session $session6 -Id $jobId6 -WaitTimeoutSeconds 30 `
-    -OnVerbose { param($r) $firstPass.Add($r) } `
+    -Cursor $firstPass.Cursor `
+    -OnVerbose { param($r) $resumed.Add($r) } `
     -OnCursor  { param($c) $cursorsSeen.Add($c) }
 
-Assert-True ($output6 -match "RESUME_DONE") "First-pass wait completed"
-Assert-Equal $firstPass.Count 6 "First pass observed all six records"
-Assert-True ($cursorsSeen.Count -ge 2) "OnCursor advanced at least twice during first pass"
-
-# Pick the earliest captured cursor and resume from it. The number of records
-# already covered by that cursor is timing-dependent (one or two long-poll
-# iterations may have batched records before the first OnCursor fired), so
-# assert by sequence rather than by exact count.
-$resumeCursor = $cursorsSeen[0]
-$firstCursorAdvanceSeq = [long]$firstPass[$firstPass.Count-1].Sequence
-for ($i = 0; $i -lt $firstPass.Count; $i++) {
-    # The first cursor advance covers records [0..k]; record k is the last one
-    # whose sequence is <= the cursor's encoded offset. We don't know k without
-    # decoding the (signed, opaque) cursor, so we just bracket it: at least the
-    # first record was covered.
-    if ([long]$firstPass[$i].Sequence -ge 0) { $firstCursorAdvanceSeq = [long]$firstPass[$i].Sequence; break }
-}
-
-$resumed = New-Object System.Collections.Generic.List[object]
-$resumedOutput = Wait-RemoteScriptSession -Session $session6 -Id $jobId6 -WaitTimeoutSeconds 10 `
-    -Cursor $resumeCursor `
-    -OnVerbose { param($r) $resumed.Add($r) }
-
-# Resume must yield strictly fewer records than the full first pass and every
-# record must have a sequence strictly greater than the first-pass minimum
-# (i.e. we did not replay records already covered by $resumeCursor).
-Assert-True ($resumed.Count -lt $firstPass.Count) "Resume returned fewer records than full first pass"
-if ($resumed.Count -gt 0) {
-    Assert-True ([long]$resumed[0].Sequence -gt [long]$firstPass[0].Sequence) "Resumed records start after the first-pass head"
-}
+$lastFirstSeq = ($firstRecords | ForEach-Object { [long]$_.sequence } | Measure-Object -Maximum).Maximum
+Assert-True ($output6 -match "RESUME_DONE") "Resumed wait completed with the job output"
+Assert-Equal ($firstRecords.Count + $resumed.Count) 6 "First pass plus resume observed all six records"
+Assert-True (@($resumed | Where-Object { [long]$_.Sequence -le $lastFirstSeq }).Count -eq 0) "Resume did not replay records covered by the cursor"
+Assert-True ($cursorsSeen.Count -ge 1) "OnCursor advanced during the resumed wait"
 
 Stop-ScriptSession -Session $session6 -ErrorAction SilentlyContinue
