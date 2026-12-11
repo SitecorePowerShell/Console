@@ -213,19 +213,23 @@ session that no longer exists.
 
 ## Audit trail
 
-When records are drained on a wait response, an audit line is emitted at
-Standard+ audit levels:
+When records are drained on a wait response, an audit line is emitted at the
+Full audit level only, because one line per streaming response would flood
+default Standard policies:
 
 ```
 INFO  AUDIT [Remoting] action=progressStreamed session=<id> count=<N> errors=<E> dropRate=<R> dropSize=<S> truncated=<T> ip=<addr> rid=<rid>
 ```
 
-When the drained batch contains at least one Error record, a second line
-follows so operators can grep error volume directly:
+When the drained batch contains at least one Error record, a second line is
+emitted at Standard and above, so default policies still see error volume:
 
 ```
 INFO  AUDIT [Remoting] action=errorStreamed session=<id> count=<E> ip=<addr> rid=<rid>
 ```
+
+The drop and truncation counters appear only on the `progressStreamed` line,
+so raise the policy to Full to audit them.
 
 The records themselves are never logged - only metadata. To audit content,
 add `Sitecore.Diagnostics.Log` calls inside the script and read them via

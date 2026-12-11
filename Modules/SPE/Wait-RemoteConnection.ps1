@@ -112,7 +112,8 @@ function Wait-RemoteConnection {
         $jobEverDispatched = $true
         Write-Verbose "Attempt $($attempt): -AsJob dispatched ($jobId), waiting for completion"
 
-        $remaining = [int][Math]::Max(15, ($deadline - (Get-Date)).TotalSeconds)
+        # Wait-RemoteScriptSession -WaitTimeoutSeconds only accepts 1..60.
+        $remaining = [int][Math]::Min(60, [Math]::Max(15, ($deadline - (Get-Date)).TotalSeconds))
         $output = $null
         try {
             $output = Wait-RemoteScriptSession -Session $Session -Id $jobId `
