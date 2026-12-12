@@ -148,7 +148,7 @@ Write-Host "`n  [Audit Shape (correlation by sessionId)]" -ForegroundColor White
 # rotation; filter by sessionId to scope to this test's calls.
 . "$PSScriptRoot\_helpers\Audit.ps1"
 $auditRaw = Get-SpeAuditTail
-$mySessionLines = @($auditRaw | Where-Object { $_ -match "sessionId=$callerSessionId" })
+$mySessionLines = @(Get-AuditRecord -Lines $auditRaw -Where @{ sessionId = $callerSessionId })
 
 Write-Host ("  Audit lines correlated by sessionId={0}: {1}" -f $callerSessionId, $mySessionLines.Count)
 
@@ -158,17 +158,20 @@ Write-Host ("  Audit lines correlated by sessionId={0}: {1}" -f $callerSessionId
 # endpoint hits are silent at default Standard auditing.
 Assert-True ($mySessionLines.Count -ge 5) "Audit log carries at least 5 lines correlated by sessionId (got $($mySessionLines.Count))"
 
-$requestReceived = $mySessionLines | Where-Object { $_ -match 'action=requestReceived' } | Select-Object -First 1
+$firstByAction = @{}
+foreach ($rec in $mySessionLines) { if (-not $firstByAction.ContainsKey($rec.action)) { $firstByAction[$rec.action] = $rec } }
+
+$requestReceived = $firstByAction['requestReceived']
 Assert-NotNull $requestReceived "requestReceived audit fires for the test session"
-Assert-True ($requestReceived -match 'endpoint=script') "requestReceived carries endpoint=script"
+Assert-True ($requestReceived.endpoint -eq 'script') "requestReceived carries endpoint=script"
 
-$authenticated = $mySessionLines | Where-Object { $_ -match 'action=authenticated' } | Select-Object -First 1
+$authenticated = $firstByAction['authenticated']
 Assert-NotNull $authenticated "authenticated audit fires for the test session"
-Assert-True ($authenticated -match 'remotingClient=') "authenticated carries remotingClient field"
-Assert-True ($authenticated -match 'remotingClientKid=\S') "remotingClientKid is non-empty (regression guard for kid empty-string bug)"
+Assert-True ($authenticated.ContainsKey('remotingClient')) "authenticated carries remotingClient field"
+Assert-True ([bool]$authenticated.remotingClientKid) "remotingClientKid is non-empty (regression guard for kid empty-string bug)"
 
-$scriptStarting = $mySessionLines | Where-Object { $_ -match 'action=scriptStarting' } | Select-Object -First 1
+$scriptStarting = $firstByAction['scriptStarting']
 Assert-NotNull $scriptStarting "scriptStarting audit fires for the test session (regression guard for the GetSession-before-scriptStarting cold-start gap)"
 
-$sessionCleanup = $mySessionLines | Where-Object { $_ -match 'action=sessionCleanup' } | Select-Object -First 1
+$sessionCleanup = $firstByAction['sessionCleanup']
 Assert-NotNull $sessionCleanup "sessionCleanup audit fires after Stop-ScriptSession (regression guard for the OAuth-bearer cleanup AccessToken propagation)"

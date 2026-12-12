@@ -242,31 +242,29 @@ namespace Spe.sitecore_modules.PowerShell.Services.Processors
                 AppendStreamsJson(sb, streams.Records);
                 sb.Append(",\"cursor\":\"").Append(CursorSigner.Sign(jobId, streams.NextOffset)).Append("\"");
 
-                if (streams.Records.Count > 0)
+                int errorCount = 0;
+                for (int i = 0; i < streams.Records.Count; i++)
                 {
-                    int errorCount = 0;
-                    for (int i = 0; i < streams.Records.Count; i++)
-                    {
-                        if (streams.Records[i].Stream == StreamKinds.Error) errorCount++;
-                    }
-                    var auditPolicy = RemotingRequestContext.GetActivePolicy();
-                    // count=1 is the common case for streaming responses, so
-                    // this line is gated at Full to keep default Standard
-                    // policies quiet. Operators tracing streaming forensics
-                    // raise to Full.
-                    if (auditPolicy.AuditLevel >= AuditLevel.Full)
-                    {
-                        PowerShellLog.Audit("[Remoting] action=progressStreamed session={0} count={1} errors={2} dropRate={3} dropSize={4} truncated={5} ip={6} rid={7}",
-                            jobId, streams.Records.Count, errorCount, streams.DroppedRate, streams.DroppedSize, streams.TruncatedCount, RemotingRequestContext.GetIp(request), RemotingRequestContext.GetRequestId(context));
-                    }
-                    // Errors are rare and forensically critical, so they stay
-                    // visible at Standard alongside other expected-traffic
-                    // audit lines (sessionCleanup, scriptHashLogged, etc.).
-                    if (errorCount > 0 && auditPolicy.AuditLevel >= AuditLevel.Standard)
-                    {
-                        PowerShellLog.Audit("[Remoting] action=errorStreamed session={0} count={1} ip={2} rid={3}",
-                            jobId, errorCount, RemotingRequestContext.GetIp(request), RemotingRequestContext.GetRequestId(context));
-                    }
+                    if (streams.Records[i].Stream == StreamKinds.Error) errorCount++;
+                }
+                var auditPolicy = RemotingRequestContext.GetActivePolicy();
+                // Full audits every drained batch. Standard stays quiet on
+                // normal streaming but audits any response whose drop or
+                // truncation counters grew, so lost records are never silent.
+                var lossGrew = auditPolicy.AuditLevel >= AuditLevel.Standard && targetSession != null &&
+                               targetSession.StreamRing.TryClaimLossForAudit(streams);
+                if ((streams.Records.Count > 0 && auditPolicy.AuditLevel >= AuditLevel.Full) || lossGrew)
+                {
+                    PowerShellLog.Audit("[Remoting] action=progressStreamed session={0} count={1} errors={2} dropRate={3} dropSize={4} truncated={5} ip={6} rid={7}",
+                        jobId, streams.Records.Count, errorCount, streams.DroppedRate, streams.DroppedSize, streams.TruncatedCount, RemotingRequestContext.GetIp(request), RemotingRequestContext.GetRequestId(context));
+                }
+                // Errors are rare and forensically critical, so they stay
+                // visible at Standard alongside other expected-traffic
+                // audit lines (sessionCleanup, scriptHashLogged, etc.).
+                if (errorCount > 0 && auditPolicy.AuditLevel >= AuditLevel.Standard)
+                {
+                    PowerShellLog.Audit("[Remoting] action=errorStreamed session={0} count={1} ip={2} rid={3}",
+                        jobId, errorCount, RemotingRequestContext.GetIp(request), RemotingRequestContext.GetRequestId(context));
                 }
             }
             sb.Append("}");

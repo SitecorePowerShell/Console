@@ -87,12 +87,10 @@ $null = $hc.PostAsync($url1, $content1).Result
 Start-Sleep -Milliseconds 600
 
 $audit = @(Get-SpeAuditTail)
-$line1 = $audit |
-    Where-Object { ($_ -match "action=(deprecatedAuth|credentialRejected)") -and ($_ -match [regex]::Escape($slug1)) } |
-    Select-Object -First 1
+$line1 = Find-AuditLine -Lines $audit -Action deprecatedAuth, credentialRejected -Correlator $slug1
 Assert-NotNull $line1 "Site 1: audit line for query-string credentials carrying the test slug found"
 if ($line1) {
-    Assert-AuditFieldSanitized -Line $line1 -Field "user" `
+    Assert-AuditFieldSanitized -Record $line1 -Field "user" `
         -RawAttackSubstring $rawAttack1 `
         -TestName "Site 1 (query-string credentials)"
 }
@@ -121,16 +119,14 @@ try { $null = $hc.SendAsync($req2).Result } catch { }
 Start-Sleep -Milliseconds 600
 
 $audit = @(Get-SpeAuditTail)
-$line2 = $audit |
-    Where-Object { ($_ -match "action=authRejected") -and ($_ -match [regex]::Escape($slug2)) } |
-    Select-Object -First 1
+$line2 = Find-AuditLine -Lines $audit -Action authRejected -Correlator $slug2
 Assert-NotNull $line2 "Site 2: audit line for authRejected carrying the test slug found"
 if ($line2) {
     # The user= field must carry the slug + sanitized line breaks; the raw
     # `\r\n` bytes must not survive into the audit line.
-    Assert-True ($line2 -notmatch "${slug2}`r") `
+    Assert-True ($line2._raw -notmatch "${slug2}`r") `
         "Site 2: raw CR after slug NOT present in audit line"
-    Assert-True ($line2 -match "user=[^\s]*$([regex]::Escape($slug2))%(0A|0D)") `
+    Assert-True ($line2.user -match "$([regex]::Escape($slug2))%(0A|0D)") `
         "Site 2: user= field carries the slug followed by URL-encoded CR/LF"
 }
 
@@ -166,17 +162,14 @@ try {
 Start-Sleep -Milliseconds 800
 
 $audit = @(Get-SpeAuditTail)
-$line3 = $audit |
-    Where-Object { ($_ -match "action=mediaUploaded") -and ($_ -match [regex]::Escape($slug3)) } |
-    Select-Object -First 1
+$line3 = Find-AuditLine -Lines $audit -Action mediaUploaded -Correlator $slug3
 Assert-NotNull $line3 "Site 3: mediaUploaded line carrying the test slug found"
 if ($line3) {
     # file= is unquoted in the audit line; destination= is double-quoted.
     # Both flow attacker-influenced strings, so both go through SanitizeValue.
-    $fileFieldMatch = [regex]::Match($line3, 'file=(\S+)')
-    Assert-True $fileFieldMatch.Success "Site 3: file= field is parseable from audit line"
-    if ($fileFieldMatch.Success) {
-        $fileValue = $fileFieldMatch.Groups[1].Value
+    $fileValue = $line3.file
+    Assert-NotNull $fileValue "Site 3: audit line carries a file field"
+    if ($fileValue) {
         Assert-True ($fileValue -notmatch "$([regex]::Escape($slug3)) report") `
             "Site 3: file= value does NOT contain raw 'slug<space>report'"
         Assert-True ($fileValue -match "$([regex]::Escape($slug3))%20report") `
@@ -191,10 +184,9 @@ if ($line3) {
     #      appear in the sanitized value.
     #   2. The attacker filename "<slug> report.png" (sans extension) is also
     #      part of mco.Destination, so "<slug>%20report" must appear too.
-    $destFieldMatch = [regex]::Match($line3, 'destination="([^"]*)"')
-    Assert-True $destFieldMatch.Success "Site 3: destination= field is parseable from audit line"
-    if ($destFieldMatch.Success) {
-        $destValue = $destFieldMatch.Groups[1].Value
+    $destValue = $line3.destination
+    Assert-NotNull $destValue "Site 3: audit line carries a destination field"
+    if ($destValue) {
         Assert-True ($destValue -notmatch ' ') `
             "Site 3: destination= value contains no raw spaces (sanitized)"
         Assert-True ($destValue -match 'media%20library') `

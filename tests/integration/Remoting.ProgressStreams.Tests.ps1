@@ -146,6 +146,23 @@ Assert-True $gotDropWarning "Client surfaced a 'dropped' warning when records we
 $gotRateCapAttribution = ($wv | ForEach-Object { [string]$_ }) -match "rate cap"
 Assert-True $gotRateCapAttribution "Drop warning identifies the rate cap"
 
+# Shared-secret sessions run under the Standard audit level, where
+# progressStreamed is written only for a response whose loss counters grew.
+if (Get-Command -Name docker -ErrorAction SilentlyContinue) {
+    . "$PSScriptRoot\_helpers\Audit.ps1"
+    Start-Sleep -Milliseconds 500
+    $lossLines = @(Get-AuditRecord -Lines (Get-SpeAuditTail) -Action progressStreamed -Where @{ session = $jobId4 })
+    $lossTotals = @($lossLines | ForEach-Object { [long]$_.dropRate + [long]$_.dropSize + [long]$_.truncated })
+    Assert-True (@($lossLines | Where-Object { [long]$_.dropRate -gt 0 }).Count -ge 1) "Standard audit level records progressStreamed with dropRate > 0 (got $($lossLines.Count) lines)"
+    $growing = $true
+    $prev = 0
+    foreach ($t in $lossTotals) { if ($t -le $prev) { $growing = $false }; $prev = $t }
+    Assert-True $growing "Each Standard progressStreamed line reports more lost records than the last ($($lossTotals -join ', '))"
+}
+else {
+    Skip-Test "progressStreamed audit at Standard" "docker CLI not available"
+}
+
 # ============================================================================
 #  Test Group 5: -OnError streams non-terminating errors mid-flight
 # ============================================================================
