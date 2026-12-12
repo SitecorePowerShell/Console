@@ -9,7 +9,7 @@ function Invoke-RemoteWait {
             seconds while the server polls job state internally. Returns a
             PSCustomObject: @{ IsDone, Status, Name, ElapsedSeconds, NotSupported }.
             If the server returns 404, NotSupported = $true so the caller can
-            fall back to the legacy per-poll pattern.
+            fall back to the legacy per-poll pattern. Error statuses carry IsDone = $false.
 
         .PARAMETER Session
             The ScriptSession returned by New-ScriptSession.
@@ -142,7 +142,7 @@ function Invoke-RemoteWait {
         if ($statusCode -ne 200) {
             # Auth/policy/other failure. Not a retryable transport issue.
             Write-Verbose "Invoke-RemoteWait: HTTP $statusCode - not retrying."
-            return [PSCustomObject]@{ IsDone = $true; Status = "HttpError_$statusCode"; Name = $JobId; ElapsedSeconds = 0; NotSupported = $false }
+            return [PSCustomObject]@{ IsDone = $false; Status = "HttpError_$statusCode"; Name = $JobId; ElapsedSeconds = 0; NotSupported = $false }
         }
 
         $body = $response.Content.ReadAsStringAsync().Result
@@ -150,7 +150,7 @@ function Invoke-RemoteWait {
             $parsed = $body | ConvertFrom-Json
         } catch {
             Write-Verbose "Invoke-RemoteWait: malformed JSON response: $body"
-            return [PSCustomObject]@{ IsDone = $true; Status = 'MalformedResponse'; Name = $JobId; ElapsedSeconds = 0; NotSupported = $false }
+            return [PSCustomObject]@{ IsDone = $false; Status = 'MalformedResponse'; Name = $JobId; ElapsedSeconds = 0; NotSupported = $false }
         }
 
         # Streams (Verbose/Information/Progress/Warning/Error) are present only

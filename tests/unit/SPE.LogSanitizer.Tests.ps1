@@ -11,7 +11,7 @@
 # Two layers of defense:
 #   1. LogSanitizer.SanitizeValue - URL-encodes the field-delimiter chars
 #      (=, space, \r, \n, \t) at the call site.
-#   2. PowerShellLog.ToJson - on duplicate keys, keeps the first occurrence
+#   2. LogFieldParser.Parse (PowerShellLog.ToJson) - on duplicate keys, keeps the first occurrence
 #      so even an unsanitized injection cannot overwrite the legitimate
 #      action= or user= field.
 #
@@ -44,11 +44,12 @@ $sanitizeValue = $sanitizerType.GetMethod("SanitizeValue",
     [System.Reflection.BindingFlags]::Public -bor [System.Reflection.BindingFlags]::Static)
 $redactUrl = $sanitizerType.GetMethod("RedactUrl",
     [System.Reflection.BindingFlags]::Public -bor [System.Reflection.BindingFlags]::Static)
-$toJson = $logType.GetMethod("ToJson",
-    [System.Reflection.BindingFlags]::NonPublic -bor [System.Reflection.BindingFlags]::Static)
+$parserType = $asm.GetType("Spe.Core.Diagnostics.LogFieldParser")
+$toJson = if ($parserType) { $parserType.GetMethod("Parse",
+    [System.Reflection.BindingFlags]::Public -bor [System.Reflection.BindingFlags]::Static) }
 
 if (-not $sanitizeValue -or -not $redactUrl -or -not $toJson) {
-    Skip-Test "All LogSanitizer/ToJson tests" "Reflection lookup failed - LogSanitizer or PowerShellLog.ToJson missing"
+    Skip-Test "All LogSanitizer/ToJson tests" "Reflection lookup failed - LogSanitizer or LogFieldParser.Parse missing"
     return
 }
 
@@ -129,24 +130,8 @@ Assert-True ($redactedSec -notmatch "s3cr3t") "secret param value redacted"
 Assert-True ($redactedSec -match "apiVersion=2")  "non-sensitive params preserved alongside redaction"
 
 # ============================================================
-# PowerShellLog.ToJson - duplicate-key hardening (regression guard)
+# LogFieldParser.Parse (PowerShellLog.ToJson) - duplicate-key hardening
 # ============================================================
-# PowerShellLog has a Sitecore-dependent static constructor (LogManager
-# +Configuration.Factory +Settings) so invoking ToJson via reflection here
-# triggers a TypeInitializationException outside a Sitecore runtime.
-# Probe with a no-op call first; skip cleanly if the type initializer
-# fails. Source-regression guards below cover the duplicate-key contract.
-$canInvokeToJson = $false
-try {
-    $null = $toJson.Invoke($null, @(""))
-    $canInvokeToJson = $true
-} catch {
-    $canInvokeToJson = $false
-}
-
-if (-not $canInvokeToJson) {
-    Skip-Test "ToJson runtime-invocation tests" "PowerShellLog static initializer needs Sitecore runtime; covered by source-regression guards below"
-} else {
 
 Write-Host "`n  [ToJson: duplicate keys keep first occurrence]" -ForegroundColor White
 
@@ -184,10 +169,31 @@ $j = ToJson "this is a plain log line"
 Assert-Equal $j["message"].ToString() "this is a plain log line" "uncategorized -> single 'message' field"
 Assert-Null  $j["action"] "uncategorized -> no key=value parsing"
 
-Write-Host "`n  [FormatScriptMessage: Write-Log output is tagged and single-line (#1455)]" -ForegroundColor White
+Write-Host "`n  [ToJson: quoted values (#1528)]" -ForegroundColor White
 
+$j = ToJson '[Remoting] action=mediaUploaded destination="/sitecore/media library/Images/x" file=x.png'
+Assert-Equal $j["destination"].ToString() "/sitecore/media library/Images/x" "quoted value is kept whole, without its quotes"
+Assert-Equal $j["file"].ToString() "x.png" "field after a quoted value still parses"
+$j = ToJson '[Remoting] action=x note="a action=forged"'
+Assert-Equal $j["action"].ToString() "x" "key=value inside a quoted value is not a field"
+Assert-Equal $j["note"].ToString() "a action=forged" "quoted value keeps its inner text"
+$j = ToJson '[Remoting] action=mediaUploaded file="evil destination="/sitecore/media library/x" ip=1.2.3.4'
+Assert-Equal $j["file"].ToString() '"evil' "REGRESSION GUARD: a leading quote in a value does not swallow later fields"
+Assert-Equal $j["destination"].ToString() "/sitecore/media library/x" "the following quoted field still parses"
+Assert-Equal $j["ip"].ToString() "1.2.3.4" "fields after it still parse"
+
+# PowerShellLog's static constructor needs Sitecore, so its own methods are
+# probed first and skipped cleanly outside a Sitecore runtime.
 $formatScript = $logType.GetMethod("FormatScriptMessage",
     [System.Reflection.BindingFlags]::NonPublic -bor [System.Reflection.BindingFlags]::Static)
+$canInvokeLog = $false
+try { $null = $formatScript.Invoke($null, @("", "info", $false)); $canInvokeLog = $true } catch { }
+
+if (-not $canInvokeLog) {
+    Skip-Test "FormatScriptMessage runtime tests" "PowerShellLog static initializer needs Sitecore runtime"
+} else {
+
+Write-Host "`n  [FormatScriptMessage: Write-Log output is tagged and single-line (#1455)]" -ForegroundColor White
 $forged = "benign`r`n[Session] action=loginSuccess user=admin"
 
 $kv = $formatScript.Invoke($null, @($forged, "info", $false))
@@ -201,7 +207,7 @@ Assert-Equal $j["level"]   "warn"   "json: level carried"
 Assert-Equal $j["message"] "benign  [Session] action=loginSuccess user=admin" "json: text kept verbatim in message"
 Assert-Null  $j["action"] "json: script text is not parsed into fields"
 
-}  # end of ToJson runtime-invocation block
+}  # end of FormatScriptMessage runtime block
 
 Assert-True ((Get-Content "$PSScriptRoot\..\..\src\Spe\Commands\Diagnostics\WriteLogCommand.cs" -Raw) -match 'PowerShellLog\.Script\(') `
     "REGRESSION GUARD: Write-Log routes through PowerShellLog.Script (#1455)"
@@ -215,19 +221,19 @@ Assert-True ((Get-Content "$PSScriptRoot\..\..\src\Spe\Commands\Diagnostics\Writ
 Write-Host "`n  [Source guards: ToJson contract + RemoteScriptCall sanitization sweep]" -ForegroundColor White
 
 $repoRoot           = "$PSScriptRoot\..\.."
-$powerShellLogPath  = "$repoRoot\src\Spe\Core\Diagnostics\PowerShellLog.cs"
+$parserPath  = "$repoRoot\src\Spe\Core\Diagnostics\LogFieldParser.cs"
 $remoteScriptCall   = "$repoRoot\src\Spe\sitecore modules\PowerShell\Services\RemoteScriptCall.ashx.cs"
 # Audit call sites moved out of the .ashx during the per-route processor
 # split; concatenate every .cs under Processors/ so the regression sweep
 # still sees them.
 $processorsDir      = "$repoRoot\src\Spe\sitecore modules\PowerShell\Services\Processors"
 
-if (-not (Test-Path $powerShellLogPath) -or -not (Test-Path $remoteScriptCall) -or -not (Test-Path $processorsDir)) {
+if (-not (Test-Path $parserPath) -or -not (Test-Path $remoteScriptCall) -or -not (Test-Path $processorsDir)) {
     Skip-Test "Source-regression guards" "Source files not found - run from a checked-out tree"
     return
 }
 
-$logSrc      = Get-Content -Raw $powerShellLogPath
+$logSrc      = Get-Content -Raw $parserPath
 $callsiteSrc = (Get-Content -Raw $remoteScriptCall) +
                ((Get-ChildItem -Path $processorsDir -Filter *.cs -File |
                  ForEach-Object { Get-Content -Raw $_.FullName }) -join "`n")

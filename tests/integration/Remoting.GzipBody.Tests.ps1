@@ -83,11 +83,6 @@ function Send-RawBodyRequest {
 
 . "$PSScriptRoot\_helpers\Audit.ps1"
 
-# Shared with Remoting.WaitEventWake and Remoting.AuditSanitization:
-# Get-SpeAuditTail returns the most recent SPE.log.*.txt content. Local
-# alias keeps the per-test grep blocks below readable.
-function Get-RecentAuditLines { Get-SpeAuditTail }
-
 # ============================================================================
 #  Test Group 1: Decompression bomb cap
 # ============================================================================
@@ -102,10 +97,10 @@ $bombResult = Send-RawBodyRequest -Body $gzipped -ContentEncoding "gzip"
 Assert-Equal ([int]$bombResult.Response.StatusCode) 413 "Decompression bomb is rejected with 413 Payload Too Large"
 
 Start-Sleep -Seconds 1
-$bombAudit = Get-RecentAuditLines | Where-Object { $_ -match "sessionId=$($bombResult.SessionId)" -and $_ -match 'reason=bodyTooLarge' } | Select-Object -First 1
+$bombAudit = Find-AuditLine -Lines (Get-SpeAuditTail) -Action scriptRejected -Where @{ sessionId = $bombResult.SessionId; reason = 'bodyTooLarge' }
 Assert-NotNull $bombAudit "Audit log carries action=scriptRejected reason=bodyTooLarge for the bomb request"
 if ($bombAudit) {
-    Assert-True ($bombAudit -match 'cap=\d+') "bodyTooLarge audit line includes cap=<bytes>"
+    Assert-True ($bombAudit.cap -match '^\d+$') "bodyTooLarge audit line includes cap=<bytes>"
 }
 
 # ============================================================================
@@ -119,7 +114,7 @@ $malformedResult = Send-RawBodyRequest -Body $junk -ContentEncoding "gzip"
 Assert-Equal ([int]$malformedResult.Response.StatusCode) 400 "Malformed gzip body is rejected with 400 (not unhandled 500)"
 
 Start-Sleep -Seconds 1
-$malformedAudit = Get-RecentAuditLines | Where-Object { $_ -match "sessionId=$($malformedResult.SessionId)" -and $_ -match 'reason=malformedBody' } | Select-Object -First 1
+$malformedAudit = Find-AuditLine -Lines (Get-SpeAuditTail) -Action scriptRejected -Where @{ sessionId = $malformedResult.SessionId; reason = 'malformedBody' }
 Assert-NotNull $malformedAudit "Audit log carries action=scriptRejected reason=malformedBody for the malformed request"
 
 # ============================================================================
