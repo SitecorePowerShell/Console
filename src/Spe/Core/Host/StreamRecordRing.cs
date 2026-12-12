@@ -30,6 +30,7 @@ namespace Spe.Core.Host
         private long _droppedRate;
         private long _droppedSize;
         private long _truncatedCount;
+        private long _auditedLossTotal;
         private int  _approxBytes;
 
         // Optional notification fired after a record successfully enqueues
@@ -153,6 +154,22 @@ namespace Spe.Core.Host
                 }
 
                 return new StreamSnapshot(available, nextOffset, _droppedRate, _droppedSize, _truncatedCount, _nextSequence);
+            }
+        }
+
+        /// <summary>
+        /// True when the snapshot's loss total (drops plus truncations) is higher than any
+        /// total already claimed, so concurrent waiters audit each increase exactly once.
+        /// </summary>
+        public bool TryClaimLossForAudit(StreamSnapshot snapshot)
+        {
+            var total = snapshot.TotalDropped + snapshot.TruncatedCount;
+            if (total == 0) return false;
+            lock (_gate)
+            {
+                if (total <= _auditedLossTotal) return false;
+                _auditedLossTotal = total;
+                return true;
             }
         }
 

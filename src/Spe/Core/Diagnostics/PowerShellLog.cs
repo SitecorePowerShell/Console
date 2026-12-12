@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using log4net;
 using Sitecore.Configuration;
@@ -29,8 +28,6 @@ namespace Spe.Core.Diagnostics
         private static readonly string messagePrefix = string.Empty;
         private static readonly ILog Log;
         private static readonly bool UseJsonFormat;
-        private static readonly Regex CategoryPattern = new Regex(@"^\[([^\]]+)\]\s*(.*)$", RegexOptions.Compiled);
-        private static readonly Regex KeyValuePattern = new Regex(@"(\w+)=(\S+)", RegexOptions.Compiled);
 
         static PowerShellLog()
         {
@@ -146,32 +143,7 @@ namespace Spe.Core.Diagnostics
             return $"{messagePrefix}[Script] {message}";
         }
 
-        internal static Dictionary<string, object> ToJson(string message)
-        {
-            var json = new Dictionary<string, object>();
-            var categoryMatch = CategoryPattern.Match(message);
-
-            if (categoryMatch.Success)
-            {
-                json["type"] = categoryMatch.Groups[1].Value;
-                var remainder = categoryMatch.Groups[2].Value;
-                var kvMatches = KeyValuePattern.Matches(remainder);
-                foreach (Match kv in kvMatches)
-                {
-                    var key = kv.Groups[1].Value;
-                    if (!json.ContainsKey(key))
-                    {
-                        json[key] = kv.Groups[2].Value;
-                    }
-                }
-            }
-            else
-            {
-                json["message"] = message;
-            }
-
-            return json;
-        }
+        internal static Dictionary<string, object> ToJson(string message) => LogFieldParser.Parse(message);
 
         public static void Error(string message, Exception exception = null)
         {

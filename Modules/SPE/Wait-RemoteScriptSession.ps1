@@ -79,7 +79,7 @@ function Invoke-WaitLongPollIteration {
         Write-Verbose "Server does not support /-/script/wait/ for job $($Id). Falling back to legacy polling."
         return [PSCustomObject]@{ Action = 'Fallback'; Cursor = $Cursor; LastDropped = $LastDropped }
     }
-    # A non-JSON body (proxy or WAF page) carries IsDone=$true; receiving would remove a running job.
+    # A non-JSON body (proxy or WAF page) says nothing about the job; receiving would remove a running one.
     if ($wait.Status -like 'HttpError_*' -or $wait.Status -eq 'MalformedResponse') {
         Write-Warning "Stopped polling job $($Id). Long-poll returned $($wait.Status)."
         return [PSCustomObject]@{ Action = 'Stop'; Cursor = $Cursor; LastDropped = $LastDropped }
