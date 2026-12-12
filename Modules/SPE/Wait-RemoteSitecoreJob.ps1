@@ -6,6 +6,8 @@
         .DESCRIPTION
             The Wait-RemoteSitecoreJob command waits for a Sitecore.Jobs.Job to complete processing.
 
+            Against SPE 9.0 and later, an unknown job id writes a non-terminating JobNotFound error.
+
         .PARAMETER Job
             The Sitecore.Jobs.Job object to poll.
 
@@ -106,13 +108,20 @@
                     Write-Verbose "Server does not support /-/script/wait/. Falling back to legacy scriptblock polling (requires FullLanguage policy)."
                     $useLongPoll = $false
                 }
-                elseif ($wait.Status -like 'HttpError_*') {
+                elseif ($wait.Status -like 'HttpError_*' -or $wait.Status -eq 'MalformedResponse') {
                     Write-Warning "Stopped polling job $($id). Long-poll returned $($wait.Status)."
                     $pollFailed = $true
                     break
                 }
                 elseif ($wait.Status -eq 'TransportError') {
                     # Retry at client cadence.
+                }
+                elseif ($wait.Status -eq 'NotFound') {
+                    # Unknown ids get a uniform NotFound reply (no 404) to resist enumeration.
+                    Write-Error -Message "Job $($id) was not found. It may never have existed, may have expired, or may have been lost in an application pool recycle." `
+                        -Category ObjectNotFound -ErrorId 'JobNotFound' -TargetObject $id
+                    [void]$completed.Add($id)
+                    continue
                 }
                 else {
                     Write-Verbose "Polling job $($wait.Name). Status : $($wait.Status). Elapsed : $($wait.ElapsedSeconds)s."

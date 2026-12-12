@@ -152,6 +152,25 @@ Assert-True ([string]$nfErrors[0] -like "*$unknownId*") "Error message names the
 Assert-True ($nfErrors[0].FullyQualifiedErrorId -like "JobNotFound,*") "Error id is JobNotFound"
 
 # ============================================================================
+#  Test Group 4b: Wait-RemoteSitecoreJob with an unknown id next to a real one
+# ============================================================================
+Write-Host "`n  [Test Group 4b: Wait-RemoteSitecoreJob With Unknown Job Id]" -ForegroundColor White
+
+$sessionSJ = New-ScriptSession -Username "sitecore\admin" -SharedSecret $sharedSecret -ConnectionUri $protocolHost
+$realHandle = Invoke-RemoteScript -Session $sessionSJ -ScriptBlock {
+    (Publish-Item -Path "master:\content\home" -PublishMode SingleItem -AsJob).Handle.ToString()
+}
+# Well-formed handle text for a job that does not exist (a typo'd or expired id).
+$unknownHandle = $realHandle -replace '^[0-9a-fA-F-]{36}', [guid]::NewGuid().ToString()
+$sjErrors = $null
+Wait-RemoteSitecoreJob -Session $sessionSJ -Ids $unknownHandle, $realHandle -WaitTimeoutSeconds 5 `
+    -ErrorAction SilentlyContinue -ErrorVariable sjErrors
+Stop-ScriptSession -Session $sessionSJ -ErrorAction SilentlyContinue
+
+Assert-Equal @($sjErrors).Count 1 "Unknown sitecore job id writes exactly one error"
+Assert-Equal ([string]$sjErrors[0].TargetObject) $unknownHandle "The error targets the unknown id, not the real one"
+
+# ============================================================================
 #  Test Group 5: Every Wait-RemoteScriptSession parameter has help text
 # ============================================================================
 Write-Host "`n  [Test Group 5: Wait-RemoteScriptSession Parameter Help]" -ForegroundColor White

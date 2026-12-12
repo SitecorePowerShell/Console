@@ -564,6 +564,7 @@
     <Compile Include="Core\Settings\TypeAccelerators.cs" />
     <Compile Include="Core\Settings\Authorization\WebServiceSettings.cs" />
     <Compile Include="Core\Extensions\FieldExtensions.cs" />
+    <Compile Include="Core\Diagnostics\LogFieldParser.cs" />
     <Compile Include="Core\Diagnostics\LogSanitizer.cs" />
     <Compile Include="Core\Diagnostics\PowerShellLog.cs" />
     <Compile Include="Core\Utility\PathUtilities.cs" />

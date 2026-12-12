@@ -45,7 +45,7 @@ try {
     # ========================================================================
     $global:__finishCalls = 0
     Set-SpeModuleFunction 'Invoke-RemoteWait' {
-        [PSCustomObject]@{ IsDone = $true; Status = 'MalformedResponse'; Name = 'job-2'; ElapsedSeconds = 0; NotSupported = $false }
+        [PSCustomObject]@{ IsDone = $false; Status = 'MalformedResponse'; Name = 'job-2'; ElapsedSeconds = 0; NotSupported = $false }
     }
     $warnings = $null
     $out = Wait-RemoteScriptSession -Session $fakeSession -Id 'job-2' -WarningAction SilentlyContinue -WarningVariable warnings
@@ -67,6 +67,38 @@ try {
     Wait-RemoteConnection -Session $fakeSession -TimeoutSeconds 120 | Out-Null
     Assert-Equal $global:__waitTimeouts.Count 1 "Warmup waited once"
     Assert-True ($global:__waitTimeouts[0] -ge 1 -and $global:__waitTimeouts[0] -le 60) "WaitTimeoutSeconds is within 1..60 (got $($global:__waitTimeouts[0]))"
+
+    # ========================================================================
+    Write-Host "`n  [Wait-RemoteSitecoreJob: unknown id is an error, known id still completes]" -ForegroundColor White
+    # ========================================================================
+    $global:__waitCalls = New-Object System.Collections.Generic.List[object]
+    Set-SpeModuleFunction 'Invoke-RemoteWait' {
+        param($Session, $JobId, $JobType, $TimeoutSeconds, $MaxRetries)
+        $global:__waitCalls.Add($JobId)
+        $status = $(if ($JobId -eq 'missing') { 'NotFound' } else { 'Finished' })
+        [PSCustomObject]@{ IsDone = $true; Status = $status; Name = $JobId; ElapsedSeconds = 0; NotSupported = $false }
+    }
+    $errs = $null
+    Wait-RemoteSitecoreJob -Session $fakeSession -Ids 'missing', 'real' -ErrorAction SilentlyContinue -ErrorVariable errs
+    Assert-Equal @($errs).Count 1 "One error for the unknown id"
+    Assert-Equal $errs[0].FullyQualifiedErrorId 'JobNotFound,Wait-RemoteSitecoreJob' "Error id is JobNotFound"
+    Assert-Equal ([string]$errs[0].CategoryInfo.Category) 'ObjectNotFound' "Error category is ObjectNotFound"
+    Assert-Equal ([string]$errs[0].TargetObject) 'missing' "Error targets the unknown id"
+    Assert-Equal ($global:__waitCalls -join ',') 'missing,real' "Each id is waited on once"
+
+    # ========================================================================
+    Write-Host "`n  [Wait-RemoteSitecoreJob: malformed response stops the wait]" -ForegroundColor White
+    # ========================================================================
+    $global:__waitCalls = New-Object System.Collections.Generic.List[object]
+    Set-SpeModuleFunction 'Invoke-RemoteWait' {
+        param($Session, $JobId)
+        $global:__waitCalls.Add($JobId)
+        [PSCustomObject]@{ IsDone = $false; Status = 'MalformedResponse'; Name = $JobId; ElapsedSeconds = 0; NotSupported = $false }
+    }
+    $warnings = $null
+    Wait-RemoteSitecoreJob -Session $fakeSession -Ids 'job-3' -WarningAction SilentlyContinue -WarningVariable warnings
+    Assert-Equal $global:__waitCalls.Count 1 "The wait stops after one malformed reply"
+    Assert-True (@($warnings).Count -eq 1 -and [string]$warnings[0] -like '*MalformedResponse*') "A warning names the malformed response"
 }
 finally {
     foreach ($name in $originals.Keys) { Set-SpeModuleFunction $name $originals[$name] }
