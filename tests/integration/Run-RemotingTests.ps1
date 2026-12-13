@@ -41,7 +41,7 @@ while ((Get-Date) -lt $deadline) {
         Write-Host "  Sitecore CM is ready (HTTP $status)." -ForegroundColor Green
         break
     }
-    Write-Host "  Not ready yet (HTTP $status) -- retrying in 5s..." -ForegroundColor Yellow
+    Write-Host "  Not ready yet (HTTP $status) - retrying in 5s..." -ForegroundColor Yellow
     Start-Sleep -Seconds 5
 }
 if (-not $status -or $status -lt 200 -or $status -ge 400) {
@@ -67,7 +67,7 @@ function Wait-SitecoreRestart {
 
     $deadline = (Get-Date).AddSeconds($MaxWaitSeconds)
     while ((Get-Date) -lt $deadline) {
-        # Probe SPE remoting directly -- not /sitecore/login, which responds before
+        # Probe SPE remoting directly - not /sitecore/login, which responds before
         # SPE module pipelines are fully initialized.
         try {
             $probeSession = New-ScriptSession -Username "sitecore\admin" `
@@ -90,10 +90,10 @@ function Wait-SitecoreRestart {
                 return
             }
         } catch {
-            # Connection failed or SPE not ready yet -- expected during restart
+            # Connection failed or SPE not ready yet - expected during restart
         }
 
-        Write-Host "  Not ready yet -- retrying in ${PollIntervalSeconds}s..." -ForegroundColor Yellow
+        Write-Host "  Not ready yet - retrying in ${PollIntervalSeconds}s..." -ForegroundColor Yellow
         Start-Sleep -Seconds $PollIntervalSeconds
     }
 
@@ -177,7 +177,7 @@ $global:isConstrainedLanguage = $global:serverLanguageMode -eq "ConstrainedLangu
 Stop-ScriptSession -Session $probeSession
 
 if ($global:isConstrainedLanguage) {
-    Write-Host "`n  Server is in ConstrainedLanguage mode -- tests requiring FullLanguage will be skipped" -ForegroundColor Yellow
+    Write-Host "`n  Server is in ConstrainedLanguage mode - tests requiring FullLanguage will be skipped" -ForegroundColor Yellow
 }
 
 # Run all test files EXCEPT enforced/profiles/DA (those need setup/teardown) and maintenance
