@@ -22,6 +22,7 @@ namespace Spe.Tests {
         public int RetryAfterSeconds = 1;
         public bool EmitRetryAfter = true;
         public string SuccessBody = "MOCK_OK";
+        public string FailBody = "";
         public int SuccessLimit = 10;
         public int SuccessRemaining = 9;
         public long SuccessResetEpoch = 0;
@@ -57,7 +58,7 @@ namespace Spe.Tests {
                     var ex = new HttpRequestException("Synthetic transport failure", sock);
                     return Task.FromException<HttpResponseMessage>(ex);
                 }
-                var fail = new HttpResponseMessage((HttpStatusCode)FailStatusCode) { Content = new StringContent("") };
+                var fail = new HttpResponseMessage((HttpStatusCode)FailStatusCode) { Content = new StringContent(FailBody) };
                 if (EmitRetryAfter) {
                     fail.Headers.TryAddWithoutValidation("Retry-After", RetryAfterSeconds.ToString());
                 }
@@ -104,6 +105,7 @@ function script:New-MockHandler {
         [bool]$EmitRetryAfter = $true,
         [int]$FailSocketErrorCode = 0,
         [string]$SuccessBody = "MOCK_OK",
+        [string]$FailBody = "",
         [int]$SuccessLimit = 10,
         [int]$SuccessRemaining = 9,
         [long]$SuccessResetEpoch = 0
@@ -115,6 +117,7 @@ function script:New-MockHandler {
     $h.EmitRetryAfter = $EmitRetryAfter
     $h.FailSocketErrorCode = $FailSocketErrorCode
     $h.SuccessBody = $SuccessBody
+    $h.FailBody = $FailBody
     $h.SuccessLimit = $SuccessLimit
     $h.SuccessRemaining = $SuccessRemaining
     $h.SuccessResetEpoch = $SuccessResetEpoch
@@ -227,6 +230,110 @@ try {
         -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
         -ScriptBlock { "x" } -Raw -ErrorAction SilentlyContinue 2>$null
     Assert-Equal $global:__speMockHandler.CallCount 1 "Connection-refused without -MaxRetries: not retried"
+
+    # ========================================================================
+    #  Group: Error Response Body (#1526)
+    #  Non-2xx bodies must still be readable when they reach the error
+    #  handler; on .NET Framework EnsureSuccessStatusCode disposes them.
+    # ========================================================================
+    Write-Host "`n  [Group: Error Response Body]" -ForegroundColor White
+
+    $global:__speMockHandler = New-MockHandler -FailStatusCode 424 -FailCount 1 -EmitRetryAfter $false `
+        -FailBody '{"output":[],"errors":["fatal"]}'
+    $null = Invoke-RemoteScript -ConnectionUri "http://mock.local/" -Username "admin" `
+        -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
+        -ScriptBlock { throw "fatal" } -OutputFormat Json -ErrorAction SilentlyContinue -ErrorVariable ev424
+    $ev424Text = @($ev424 | ForEach-Object { $_.ToString() })
+    Assert-Equal $ev424Text.Count 1 "424 Json: exactly one error recorded (got: $($ev424Text -join ' | '))"
+    Assert-Equal $ev424Text[0] "fatal" "424 Json: the error is the server's 'fatal'"
+    Assert-Equal $global:__speMockHandler.CallCount 1 "424 Json: not retried"
+
+    $global:__speMockHandler = New-MockHandler -FailStatusCode 403 -FailCount 1 -EmitRetryAfter $false `
+        -FailBody '{"output":[],"errors":["forbidden detail"]}'
+    $null = Invoke-RemoteScript -ConnectionUri "http://mock.local/" -Username "admin" `
+        -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
+        -ScriptBlock { "x" } -OutputFormat Json -ErrorAction SilentlyContinue -ErrorVariable ev403
+    $ev403Text = @($ev403 | ForEach-Object { $_.ToString() })
+    Assert-Equal $ev403Text.Count 1 "Generic 403 Json: exactly one error recorded (got: $($ev403Text -join ' | '))"
+    Assert-Equal $ev403Text[0] "forbidden detail" "Generic 403 Json: the error is the body's message"
+    Assert-Equal $global:__speMockHandler.CallCount 1 "Generic 403 Json: not retried"
+
+    $global:__speMockHandler = New-MockHandler -FailStatusCode 424 -FailCount 1 -EmitRetryAfter $false
+    $null = Invoke-RemoteScript -ConnectionUri "http://mock.local/" -Username "admin" `
+        -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
+        -ScriptBlock { throw "fatal" } -ErrorAction SilentlyContinue -ErrorVariable evCli
+    $evCliText = @($evCli | ForEach-Object { $_.ToString() })
+    Assert-Equal $evCliText.Count 1 "424 CliXml: exactly one error recorded (got: $($evCliText -join ' | '))"
+    Assert-Like $evCliText[0] "Server response:*" "424 CliXml: error is the Server response line"
+    Assert-Equal $global:__speMockHandler.CallCount 1 "424 CliXml: not retried"
+
+    $global:__speMockHandler = New-MockHandler -FailStatusCode 424 -FailCount 1 -EmitRetryAfter $false `
+        -FailBody '{"output":[],"errors":["fatal"]}'
+    $stopMsg = $null
+    try {
+        $null = Invoke-RemoteScript -ConnectionUri "http://mock.local/" -Username "admin" `
+            -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
+            -ScriptBlock { throw "fatal" } -OutputFormat Json -ErrorAction Stop
+    } catch { $stopMsg = $_.Exception.Message }
+    Assert-Equal $stopMsg "fatal" "424 Json + -ErrorAction Stop: throws the server's 'fatal'"
+
+    $global:__speMockHandler = New-MockHandler -FailCount 0 -SuccessBody '{"output":["x"],"errors":["soft"]}'
+    $stopMsg200 = $null
+    try {
+        $null = Invoke-RemoteScript -ConnectionUri "http://mock.local/" -Username "admin" `
+            -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
+            -ScriptBlock { "x" } -OutputFormat Json -ErrorAction Stop -WarningAction SilentlyContinue -WarningVariable wv200
+    } catch { $stopMsg200 = $_.Exception.Message }
+    Assert-Equal $stopMsg200 "soft" "200 Json errors + -ErrorAction Stop: throws the server's error"
+    Assert-Equal @($wv200).Count 0 "200 Json errors + -ErrorAction Stop: no JSON-parsing warning"
+
+    $global:__speMockHandler = New-MockHandler -FailStatusCode 424 -FailCount 1 -EmitRetryAfter $false `
+        -FailBody '{"output":["partial"],"errors":["boom"]}'
+    $outPartial = Invoke-RemoteScript -ConnectionUri "http://mock.local/" -Username "admin" `
+        -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
+        -ScriptBlock { "partial"; throw "boom" } -OutputFormat Json -ErrorAction SilentlyContinue -ErrorVariable evPartial
+    Assert-Equal $outPartial "partial" "424 Json: output in the error body reaches the caller"
+    Assert-Equal @($evPartial).Count 1 "424 Json with output: one error recorded"
+
+    $global:__speMockHandler = New-MockHandler -FailStatusCode 403 -FailCount 1 -EmitRetryAfter $false `
+        -FailBody '{"message":"Forbidden by proxy"}'
+    $null = Invoke-RemoteScript -ConnectionUri "http://mock.local/" -Username "admin" `
+        -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
+        -ScriptBlock { "x" } -OutputFormat Json -ErrorAction SilentlyContinue -ErrorVariable evProxy
+    $evProxyText = @($evProxy | ForEach-Object { $_.ToString() })
+    Assert-Equal $evProxyText.Count 1 "403 non-SPE JSON body: one error recorded (got: $($evProxyText -join ' | '))"
+    Assert-Like $evProxyText[0] "Server response:*" "403 non-SPE JSON body: falls back to the Server response line"
+
+    $global:__speMockHandler = New-MockHandler -FailStatusCode 404 -FailCount 1 -EmitRetryAfter $false `
+        -FailBody '<html><body>Not Found</body></html>'
+    $null = Invoke-RemoteScript -ConnectionUri "http://mock.local/" -Username "admin" `
+        -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
+        -ScriptBlock { "x" } -OutputFormat Json -ErrorAction SilentlyContinue -ErrorVariable evHtml `
+        -WarningAction SilentlyContinue -WarningVariable wvHtml
+    $evHtmlText = @($evHtml | ForEach-Object { $_.ToString() })
+    Assert-Equal $evHtmlText.Count 1 "404 HTML body: one error recorded (got: $($evHtmlText -join ' | '))"
+    Assert-Like $evHtmlText[0] "Server response:*" "404 HTML body: falls back to the Server response line"
+    Assert-Equal @($wvHtml).Count 0 "404 HTML body: no JSON-parsing warning"
+
+    # ========================================================================
+    #  Group: Transport Failure Surfaces An Error
+    # ========================================================================
+    Write-Host "`n  [Group: Transport Failure Surfaces An Error]" -ForegroundColor White
+
+    $global:__speMockHandler = New-MockHandler -FailCount 1 -FailSocketErrorCode 10054 -SuccessBody "WONT_REACH"
+    $null = Invoke-RemoteScript -ConnectionUri "http://mock.local/" -Username "admin" `
+        -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
+        -ScriptBlock { "x" } -Raw -ErrorAction SilentlyContinue -ErrorVariable evReset
+    $evResetText = @($evReset | ForEach-Object { $_.ToString() })
+    Assert-Equal $evResetText.Count 1 "Non-retried transport failure: one error recorded (got: $($evResetText -join ' | '))"
+    Assert-Like $evResetText[0] "*Synthetic transport failure*" "Non-retried transport failure: error carries the exception message"
+
+    $global:__speMockHandler = New-MockHandler -FailCount 5 -FailSocketErrorCode 10061 -SuccessBody "WONT_REACH"
+    $null = Invoke-RemoteScript -ConnectionUri "http://mock.local/" -Username "admin" `
+        -SharedSecret "any-shared-secret-of-sufficient-length-1234" `
+        -ScriptBlock { "x" } -Raw -MaxRetries 1 -ErrorAction SilentlyContinue -ErrorVariable evExhausted
+    Assert-Equal $global:__speMockHandler.CallCount 2 "Transport retries exhausted: called MaxRetries + 1 times"
+    Assert-Equal @($evExhausted).Count 1 "Transport retries exhausted: one error recorded"
 
     # ========================================================================
     #  Group: 503 Cold-Start Retry
