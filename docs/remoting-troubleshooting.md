@@ -238,6 +238,37 @@ not leak that a client item exists but is currently disabled.
 8. **Too many requests** -> server logs `action=throttled`, response is 429
    (not 401). See "Throttling: 429" below.
 
+## Client-side: `New-ScriptSession` "Parameter set cannot be resolved"
+
+`-Credential` and `-UseDefaultCredentials` are transport credentials. They
+answer an HTTP authentication challenge from the server and never become the
+Sitecore identity. The identity always comes from `-AccessKeyId`,
+`-AccessToken`, `-SharedSecret` or `-Password`.
+
+Since 9.0, `-Username` with only `-Credential` or `-UseDefaultCredentials`
+is rejected at bind time. 8.0 accepted it, sent Basic `x:` with an empty
+password, and always got 401, so no working script relied on it. Drop the
+transport credential and use an SPE authentication method:
+
+```powershell
+# Shared Secret Client (recommended)
+New-ScriptSession -AccessKeyId $keyId -SharedSecret $secret -ConnectionUri $uri
+
+# OAuth bearer token
+New-ScriptSession -AccessToken $token -ConnectionUri $uri
+
+# Legacy config shared secret
+New-ScriptSession -Username 'sitecore\admin' -SharedSecret $secret -ConnectionUri $uri
+```
+
+`-AccessKeyId` and `-AccessToken` do not accept transport credentials. The
+SPE token travels in the `Authorization` header, the same header Windows
+authentication (NTLM/Negotiate) uses, so an instance that requires Windows
+authentication in IIS cannot also receive the SPE token.
+
+Avoid `-Username`/`-Password`: it sends the Sitecore password on every
+request.
+
 ## Audit action reference
 
 Audit lines show the shape of the failure. Debug lines (see below) show the

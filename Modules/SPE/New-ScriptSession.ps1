@@ -49,10 +49,19 @@ function New-ScriptSession {
             Specifies the remote instance url. HTTPS is highly recommended.
 
         .PARAMETER Credential
-            Specifies a user account that has permission to perform this action. The default is the current user. This is an alternative to using the UseDefaultCredential parameter.
+            Specifies an account used to answer an HTTP authentication challenge from the
+            server. This is a transport credential, not the Sitecore identity: it is only
+            accepted with Username plus SharedSecret or Password. Alternative to
+            UseDefaultCredentials.
 
-        .PARAMETER UseDefaultCredential
-            Indicates that this command uses the default credential. This command sets the UseDefaultCredential property in the resulting proxy object to True. This is an alternative to using the Credential parameter.
+        .PARAMETER UseDefaultCredentials
+            Answers an HTTP authentication challenge from the server as the current Windows
+            user. Like Credential, this is a transport credential and does not replace an
+            SPE authentication method. Alternative to Credential.
+
+        .PARAMETER Algorithm
+            Specifies the HMAC algorithm used to sign the JWT for SharedSecret and AccessKey
+            sessions. Defaults to HS256.
 
         .LINK
             Invoke-RemoteScript

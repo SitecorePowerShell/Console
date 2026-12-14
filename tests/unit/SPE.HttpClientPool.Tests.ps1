@@ -50,6 +50,18 @@ try {
     # The hash should not embed the plaintext SharedSecret.
     Assert-True (-not $k1.Contains('sec')) "Plaintext SharedSecret never appears in the cache key"
 
+    # Same Windows username, different password: the handler holds the password, so the
+    # second caller must not reuse the first caller's client.
+    $credA = New-Object System.Management.Automation.PSCredential('DOMAIN\svc', (ConvertTo-SecureString 'pw-one' -AsPlainText -Force))
+    $credA2 = New-Object System.Management.Automation.PSCredential('DOMAIN\svc', (ConvertTo-SecureString 'pw-one' -AsPlainText -Force))
+    $credB = New-Object System.Management.Automation.PSCredential('DOMAIN\svc', (ConvertTo-SecureString 'pw-two' -AsPlainText -Force))
+    $k8 = Get-SpeClientCacheKey -Uri $u1 -Username 'admin' -SharedSecret 'sec' -AccessKeyId '' -AccessToken '' -Credential $credA -UseDefaultCredentials $false
+    $k9 = Get-SpeClientCacheKey -Uri $u1 -Username 'admin' -SharedSecret 'sec' -AccessKeyId '' -AccessToken '' -Credential $credA2 -UseDefaultCredentials $false
+    $k10 = Get-SpeClientCacheKey -Uri $u1 -Username 'admin' -SharedSecret 'sec' -AccessKeyId '' -AccessToken '' -Credential $credB -UseDefaultCredentials $false
+    Assert-Equal $k8 $k9 "Same Credential collapses to one cache key"
+    Assert-NotEqual $k8 $k10 "Same Credential username with a different password produces different key"
+    Assert-True (-not $k8.Contains('pw-one')) "Plaintext Credential password never appears in the cache key"
+
     # ============================================================
     # SpeHttpClientPool.GetOrAdd: same key returns same client
     # ============================================================

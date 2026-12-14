@@ -48,7 +48,7 @@ function Test-RemoteConnection {
             $url = $uri.AbsoluteUri.TrimEnd("/") + $testUrl
 
             $clientInfo = New-SpeHttpClient -Username $sd.Username -Password $sd.Password -SharedSecret $sd.SharedSecret `
-                -AccessKeyId $sd.AccessKeyId -Credential $sd.Credential -UseDefaultCredentials $sd.UseDefaultCredentials `
+                -AccessKeyId $sd.AccessKeyId -AccessToken $sd.AccessToken -Credential $sd.Credential -UseDefaultCredentials $sd.UseDefaultCredentials `
                 -Uri $uri -Algorithm $sd.Algorithm
 
             $authDesc = Get-AuthDescription -Username $sd.Username -Password $sd.Password -SharedSecret $sd.SharedSecret `

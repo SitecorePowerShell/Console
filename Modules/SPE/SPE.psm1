@@ -208,7 +208,7 @@ function Get-SpeClientCacheKey {
     try {
         $material =
             if ($UseDefaultCredentials) { 'default|' }
-            elseif ($Credential)        { "cred|$($Credential.UserName)" }
+            elseif ($Credential)        { "cred|$($Credential.UserName)|$($Credential.GetNetworkCredential().Password)" }
             elseif ($AccessToken)       { "oauth|$AccessToken" }
             elseif ($SharedSecret)      { "hmac|$AccessKeyId|$Username|$SharedSecret" }
             else                        { "basic|$Username" }
