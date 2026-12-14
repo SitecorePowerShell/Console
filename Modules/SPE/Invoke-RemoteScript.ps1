@@ -43,11 +43,13 @@ function Compress-SpeRequestBody {
 
 # Dispatches a non-2xx HttpResponseMessage to the right error path.
 # Returns a result hashtable:
-#   @{ Retryable = bool; WaitSeconds = int; Cap = int; EncounteredError = bool; Handled = bool }
+#   @{ Retryable = bool; WaitSeconds = int; Cap = int; EncounteredError = bool; Handled = bool; Body = string }
 # WaitSeconds is the parsed Retry-After value (0 when the header is absent so the
 # caller can switch to full-jitter backoff). Cap is the per-status ceiling for the
 # caller's backoff helper. When Handled = $true, the caller should clear
 # $errorResponse and either retry (if Retryable) or stop (if EncounteredError).
+# Body is set when the error body is SPE's JSON envelope: the caller parses it like a
+# 2xx response, so its output and errors reach the caller's streams.
 function Resolve-HttpErrorResponse {
     param(
         [System.Net.Http.HttpResponseMessage]$ErrorResponse,
@@ -59,7 +61,7 @@ function Resolve-HttpErrorResponse {
         [Uri]$Uri,
         [string]$RootPath
     )
-    $result = @{ Retryable = $false; WaitSeconds = 0; Cap = 0; EncounteredError = $false; Handled = $false }
+    $result = @{ Retryable = $false; WaitSeconds = 0; Cap = 0; EncounteredError = $false; Handled = $false; Body = $null }
     if (-not $ErrorResponse) { return $result }
 
     $status = [int]$ErrorResponse.StatusCode
@@ -148,42 +150,34 @@ function Resolve-HttpErrorResponse {
             $result.Handled = $true
             return $result
         }
+    }
 
-        # Generic 403: try to surface a structured JSON error body, else verbose hint.
-        if ($OutputFormat -eq 'Json' -and (Invoke-JsonErrorBody $ErrorResponse)) {
-            $result.EncounteredError = $true
+    # Generic 403 and any other status: SPE's JSON envelope is parsed by the caller.
+    if ($OutputFormat -eq 'Json') {
+        $result.Body = Get-SpeJsonErrorEnvelope $ErrorResponse
+        if ($result.Body) {
             $result.Handled = $true
             return $result
         }
+    }
+    if ($status -eq [int][System.Net.HttpStatusCode]::Forbidden) {
         Write-Verbose -Message "Check that the proper credentials are provided and that the service configurations are enabled."
-        return $result  # Unhandled; caller surfaces the generic Write-Error fallback.
-    }
-
-    # Any other status: try JSON body, else a verbose hint for 404.
-    if ($OutputFormat -eq 'Json' -and (Invoke-JsonErrorBody $ErrorResponse)) {
-        $result.EncounteredError = $true
-        $result.Handled = $true
-        return $result
-    }
-    if ($status -eq [int][System.Net.HttpStatusCode]::NotFound) {
+    } elseif ($status -eq [int][System.Net.HttpStatusCode]::NotFound) {
         Write-Verbose -Message "Check that the service files are properly configured."
     }
-    return $result  # Unhandled; caller surfaces generic Write-Error.
+    return $result  # Unhandled; caller surfaces the generic Write-Error fallback.
 }
 
-# Attempts to parse the error response body as a structured-errors JSON payload
-# (only meaningful when OutputFormat=Json). Returns $true on a successful parse
-# so the caller knows the error was surfaced; $false otherwise.
-function Invoke-JsonErrorBody {
+# Returns the body when it is SPE's JSON envelope with at least one error, else $null.
+# The shape check runs before ConvertFrom-Json because PowerShell 5.1 copies even a
+# caught parse exception into the caller's -ErrorVariable (HTML and proxy bodies).
+function Get-SpeJsonErrorEnvelope {
     param([System.Net.Http.HttpResponseMessage]$ErrorResponse)
-    try {
-        $errorBody = $ErrorResponse.Content.ReadAsStringAsync().Result
-        if (-not $errorBody) { return $false }
-        Parse-Response -Response $errorBody -HasRedirectedMessages $false -Raw $false -OutputFormat 'Json'
-        return $true
-    } catch {
-        return $false
-    }
+    $body = $ErrorResponse.Content.ReadAsStringAsync().Result
+    if (-not $body -or -not $body.TrimStart().StartsWith('{') -or $body.IndexOf('"errors"') -lt 0) { return $null }
+    try { $parsed = ConvertFrom-Json -InputObject $body } catch { return $null }
+    if ($parsed.errors -and @($parsed.errors).Count -gt 0) { return $body }
+    return $null
 }
 
 # Map Deserialized.System.Management.Automation.*Record typename to its matching
@@ -264,17 +258,20 @@ function Parse-Response {
     # JSON path: short-circuit on success; fall through to CliXml if the body
     # isn't actually JSON (older server ignoring the OutputFormat hint).
     if ($OutputFormat -eq 'Json') {
+        Write-Verbose -Message "Parsing JSON response from server."
+        $parsed = $null
         try {
-            Write-Verbose -Message "Parsing JSON response from server."
             $parsed = $Response | ConvertFrom-Json
+        } catch {
+            Write-Warning "JSON parsing failed - the server may not support OutputFormat 'Json'. Falling back to CliXml deserialization. Upgrade the server to use JSON output."
+        }
+        # Writes stay outside the try so -ErrorAction Stop surfaces the server's error.
+        if ($null -ne $parsed) {
             if ($parsed.errors -and $parsed.errors.Count -gt 0) {
                 Write-JsonErrors $parsed.errors
             }
             if ($parsed.output) { $parsed.output }
             return
-        } catch {
-            Write-Warning "JSON parsing failed - the server may not support OutputFormat 'Json'. Falling back to CliXml deserialization. Upgrade the server to use JSON output."
-            # fall through
         }
     }
 
@@ -599,77 +596,73 @@ function Invoke-RemoteScript {
                 $taskResult = $null
                 $wallSw = $null
 
-                try {
-                    $content = Compress-SpeRequestBody -Body $body
-                    $rawBodyBytes = [System.Text.Encoding]::UTF8.GetByteCount($body)
-                    Write-Verbose -Message (Format-BodyShape -Content $content -RawBytes $rawBodyBytes)
+                $content = Compress-SpeRequestBody -Body $body
+                $rawBodyBytes = [System.Text.Encoding]::UTF8.GetByteCount($body)
+                Write-Verbose -Message (Format-BodyShape -Content $content -RawBytes $rawBodyBytes)
 
-                    $wallSw = [System.Diagnostics.Stopwatch]::StartNew()
+                $wallSw = [System.Diagnostics.Stopwatch]::StartNew()
 
-                    # Per-request HttpRequestMessage carries auth so multiple
-                    # callers sharing this HttpClient can't race on
-                    # DefaultRequestHeaders.
-                    $postResponse = Invoke-SpeHttpRequest -ClientInfo $clientInfo `
-                        -Method ([System.Net.Http.HttpMethod]::Post) -Url $url -Content $content
-                    # GetAwaiter().GetResult() unwraps the AggregateException that .Result
-                    # would wrap around the real transport exception, so the catch[HttpRequestException]
-                    # below sees the actual cause (DNS, connection refused, TLS) and the
-                    # safe-transport classifier can decide whether to retry.
-                    $taskResult = $postResponse.GetAwaiter().GetResult()
-                    $wallSw.Stop()
-                    if ($taskResult) {
-                        $taskResult.EnsureSuccessStatusCode() > $null
-                        $response = $taskResult.Content.ReadAsStringAsync().Result
-                        Write-Verbose -Message (Format-ResponseLine -Response $taskResult -WallMs $wallSw.Elapsed.TotalMilliseconds)
+                # Per-request HttpRequestMessage carries auth so multiple
+                # callers sharing this HttpClient can't race on
+                # DefaultRequestHeaders.
+                $postResponse = Invoke-SpeHttpRequest -ClientInfo $clientInfo `
+                    -Method ([System.Net.Http.HttpMethod]::Post) -Url $url -Content $content
+                # WaitAny does not throw on a faulted task. GetResult() would, and PowerShell 5.1
+                # copies even a caught method exception into the caller's -ErrorVariable.
+                $null = [System.Threading.Tasks.Task]::WaitAny([System.Threading.Tasks.Task[]]@($postResponse))
+                $wallSw.Stop()
+                if ($postResponse.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) {
+                    $taskResult = $postResponse.Result
+                }
+
+                if (-not $taskResult) {
+                    # Transport failure (no response). Retry only when the failure
+                    # is unambiguously safe: pre-send DNS / connection-refused /
+                    # TLS handshake. Mid-stream resets and post-send timeouts
+                    # are intentionally excluded - they require an opt-in switch.
+                    $transportError = if ($postResponse.IsCanceled) {
+                        New-Object System.Threading.Tasks.TaskCanceledException
                     } else {
-                        $ex = $postResponse.Exception
-                        $reason = $postResponse.Exception.Message
-                        $innerException = $postResponse.Exception
+                        $postResponse.Exception.InnerException
+                    }
+                    Write-Verbose -Message $transportError.Message
+                    if ($MaxRetries -gt 0 -and $retryAttempt -lt $MaxRetries -and (Test-SpeSafeTransportError -Exception $transportError)) {
+                        $retryable = $true
+                        $retryWaitSeconds = 0     # no server hint -> full-jitter backoff
+                        $retryCap = $retryCeiling503
+                    } else {
+                        $reason = $transportError.Message
+                        $innerException = $transportError
                         while (($innerException = $innerException.InnerException)) {
                             $reason += " " + $innerException.Message
                         }
                         $encounteredError = $true
-                        Write-Error -Message "Server response: $($reason)" -Category ConnectionError `
-                            -CategoryActivity "Post" -CategoryTargetName $uri -CategoryReason "$($postResponse.Status)" -CategoryTargetType $RootPath -ErrorAction SilentlyContinue
-                        $Host.UI.WriteErrorLine($reason)
+                        Write-Error -Exception $transportError -Message ("Request failed: " + $reason) -Category ConnectionError `
+                            -CategoryActivity "Post" -CategoryTargetName $uri -CategoryTargetType $RootPath
                     }
-                }
-                catch [System.Net.Http.HttpRequestException] {
-                    if ($wallSw -and $wallSw.IsRunning) { $wallSw.Stop() }
-                    $ex = $_.Exception
-                    [System.Net.Http.HttpResponseMessage]$errorResponse = $taskResult
-                    if (-not $errorResponse) {
-                        Write-Verbose -Message $ex.Message
-                        # Transport failure (no response). Retry only when the failure
-                        # is unambiguously safe: pre-send DNS / connection-refused /
-                        # TLS handshake. Mid-stream resets and post-send timeouts
-                        # are intentionally excluded - they require an opt-in switch.
-                        if ($MaxRetries -gt 0 -and $retryAttempt -lt $MaxRetries -and (Test-SpeSafeTransportError -Exception $ex)) {
-                            $retryable = $true
-                            $retryWaitSeconds = 0     # no server hint -> full-jitter backoff
-                            $retryCap = $retryCeiling503
-                            $encounteredError = $false
-                        }
-                    } else {
-                        # Surface the response shape on error too: status,
-                        # wall-clock and X-Spe-Duration-Ms make it possible to
-                        # diagnose a slow 424 separately from a network-bound
-                        # one without grepping the server log.
-                        Write-Verbose -Message (Format-ResponseLine -Response $errorResponse -WallMs $wallSw.Elapsed.TotalMilliseconds)
-                        $outcome = Resolve-HttpErrorResponse -ErrorResponse $errorResponse `
-                            -MaxRetries $MaxRetries -RetryAttempt $retryAttempt `
-                            -Ceiling429 $retryCeiling429 -Ceiling503 $retryCeiling503 `
-                            -OutputFormat $OutputFormat -Uri $uri -RootPath $RootPath
-                        if ($outcome.Handled) {
-                            $retryable = $outcome.Retryable
-                            $retryWaitSeconds = $outcome.WaitSeconds
-                            $retryCap = $outcome.Cap
-                            $encounteredError = $outcome.EncounteredError
-                            $errorResponse = $null
-                        }
-                        # If not Handled, leave $errorResponse set so the generic
-                        # post-loop Write-Error fallback below surfaces it.
+                } elseif ($taskResult.IsSuccessStatusCode) {
+                    $response = $taskResult.Content.ReadAsStringAsync().Result
+                    Write-Verbose -Message (Format-ResponseLine -Response $taskResult -WallMs $wallSw.Elapsed.TotalMilliseconds)
+                } else {
+                    # Not EnsureSuccessStatusCode: on .NET Framework it disposes the JSON error body (#1526).
+                    # The status line separates a slow 424 from a network-bound one.
+                    $errorResponse = $taskResult
+                    Write-Verbose -Message (Format-ResponseLine -Response $errorResponse -WallMs $wallSw.Elapsed.TotalMilliseconds)
+                    $outcome = Resolve-HttpErrorResponse -ErrorResponse $errorResponse `
+                        -MaxRetries $MaxRetries -RetryAttempt $retryAttempt `
+                        -Ceiling429 $retryCeiling429 -Ceiling503 $retryCeiling503 `
+                        -OutputFormat $OutputFormat -Uri $uri -RootPath $RootPath
+                    if ($outcome.Handled) {
+                        $retryable = $outcome.Retryable
+                        $retryWaitSeconds = $outcome.WaitSeconds
+                        $retryCap = $outcome.Cap
+                        $encounteredError = $outcome.EncounteredError
+                        # An SPE JSON error envelope is parsed below like a 2xx body.
+                        $response = $outcome.Body
+                        $errorResponse = $null
                     }
+                    # If not Handled, leave $errorResponse set so the generic
+                    # post-loop Write-Error fallback below surfaces it.
                 }
 
                 if ($retryable -and $retryAttempt -lt $MaxRetries) {
@@ -677,6 +670,7 @@ function Invoke-RemoteScript {
                     $cap = if ($retryCap -gt 0) { [double]$retryCap } else { [double]$retryCeiling503 }
                     $delay = Get-SpeBackoffDelay -Attempt $retryAttempt -BaseSeconds 1.0 -CapSeconds $cap -ServerHintSeconds $retryWaitSeconds
                     $statusForLog = if ($taskResult) { "status $([int]$taskResult.StatusCode)" } else { "transport error" }
+                    if ($taskResult) { $taskResult.Dispose() }
                     Write-Verbose -Message ("Retrying after {0:N2}s (attempt {1} of {2}, {3})." -f $delay, $retryAttempt, $MaxRetries, $statusForLog)
                     Start-Sleep -Seconds $delay
                     continue
@@ -705,7 +699,7 @@ function Invoke-RemoteScript {
                 $encounteredError = $true
                 $ridSuffix = Format-RidSuffix $errorResponse.Headers
                 Write-Error -Message ("Server response: $($errorResponse.ReasonPhrase)" + $ridSuffix) -Category ConnectionError `
-                    -CategoryActivity "Download" -CategoryTargetName $uri -Exception $ex -CategoryReason "$($errorResponse.StatusCode)" -CategoryTargetType $RootPath
+                    -CategoryActivity "Download" -CategoryTargetName $uri -CategoryReason "$($errorResponse.StatusCode)" -CategoryTargetType $RootPath
             }
 
             if(!$encounteredError) {

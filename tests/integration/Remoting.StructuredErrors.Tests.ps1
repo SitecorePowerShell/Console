@@ -61,6 +61,17 @@ $hasCategoryProp = $null -ne ($errs4[0].PSObject.Properties | Where-Object { $_.
 Assert-True (-not $hasCategoryProp) "Flat fallback: no RemoteScriptStackTrace on flat errors"
 
 # ============================================================
+# 424 from a terminating error: the JSON body reaches the caller (#1526)
+# ============================================================
+$null = Invoke-RemoteScript -Session $session -OutputFormat Json -ScriptBlock {
+    throw "fatal-1526"
+} -ErrorVariable errs424 -ErrorAction SilentlyContinue
+
+$errs424Text = @($errs424 | ForEach-Object { $_.ToString() })
+Assert-Equal $errs424Text.Count 1 "424 Json: exactly one error (got: $($errs424Text -join ' | '))"
+Assert-True ($errs424Text[0] -like "*fatal-1526*" -or $errs424Text[0] -like "*correlationId=*") "424 Json: error carries the server message or correlationId"
+
+# ============================================================
 # Multiple errors in a single script
 # ============================================================
 $result5 = Invoke-RemoteScript -Session $session -OutputFormat Json -StructuredErrors -ScriptBlock {
