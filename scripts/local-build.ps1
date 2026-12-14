@@ -41,6 +41,7 @@ if ($LASTEXITCODE -ne 0) {
 # MSBuild's incremental build skips recompilation when obj timestamps
 # are newer than source files, which can happen after git operations
 # (stash, checkout) or post-edit hooks that rewrite files.
+# EnableProjectDataOnBuild=false: the VS Code C# Dev Kit injects targets whose task host MSBuild cannot load.
 Write-Host "Using $msbuild" -ForegroundColor Cyan
-& $msbuild $sln -t:Rebuild -p:Configuration=Debug -verbosity:minimal
+& $msbuild $sln -t:Rebuild -p:Configuration=Debug -p:EnableProjectDataOnBuild=false -verbosity:minimal
 exit $LASTEXITCODE
