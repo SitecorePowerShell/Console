@@ -125,7 +125,8 @@ namespace Spe.Client.Applications.UploadFile
         protected void ShowError(string errorText)
         {
             MessageBar.Visible = true;
-            Message.Text = Translate.Text(Texts.UploadDialog_An_error_occured_while_uploading_the_file_0, errorText);
+            Message.Text = UploadErrorMessage.Build(
+                Translate.Text(Texts.UploadDialog_An_error_occured_while_uploading_the_file_0), errorText);
             OKButton.Disabled = true;
             CancelButton.Disabled = true;
             OKButton.Disabled = false;
