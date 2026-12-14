@@ -97,6 +97,7 @@ Full stack: Traefik (reverse proxy) + MSSQL 2025 + Solr 10 + Sitecore Identity S
 - **Branch naming**: `release/[version]`, `feature/[topic]`
 - **Commits**: Descriptive subject line + bullet-point body explaining changes
 - **Merges**: `--no-ff` into release branches
+- **No AI attribution**: do not add `Claude-Session:`, `Co-Authored-By: Claude`, session links or any other AI attribution trailer to commit messages or PR descriptions
 
 ## Key Paths
 
