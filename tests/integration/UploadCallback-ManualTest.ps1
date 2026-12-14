@@ -16,3 +16,6 @@ Write-Host "Returned: $path"
 
 # 4. Rejected type (for example a .txt with the default image/* allowlist): validation message shows, no script error.
 Receive-File -Path $SitecoreMediaFolder
+
+# 5. #1519: the rejected-type message from step 4 still reads normally after encoding,
+#    with no visible entities such as &#39; or &amp;. File names in the text are covered by unit tests.
