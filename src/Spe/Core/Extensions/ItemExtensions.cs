@@ -14,16 +14,21 @@ namespace Spe.Core.Extensions
         private const string AccessRightsPath = "/sitecore/system/Modules/PowerShell/Settings/Access";
         private const string ScriptLibraryPath = "/sitecore/system/Modules/PowerShell/Script Library";
 
-        // Items as Resources API is Sitecore 10.1+, we compile against 9.2
+        // Resource files came in Sitecore 10.1, the API that says which source holds an item in 10.3; we compile against 9.2
         private static readonly MethodInfo GetItemLocationsMethod =
             typeof(DataSource).GetMethod("GetItemLocations", new[] { typeof(ID) });
         private static readonly Type ItemLocationsExtensions = typeof(DataSource).Assembly.GetType(
             "Sitecore.Data.DataProviders.ItemLocations.AggregatedItemLocationsExtensions");
+        private static readonly bool HasResourceFiles = typeof(DataSource).Assembly.GetType(
+            "Sitecore.Data.DataProviders.CompositeDataProvider") != null;
 
         public static string GetItemSource(this Item item)
         {
             if (item == null) return null;
-            if (GetItemLocationsMethod == null || ItemLocationsExtensions == null) return "Database";
+            if (GetItemLocationsMethod == null || ItemLocationsExtensions == null)
+            {
+                return HasResourceFiles ? "Unknown" : "Database";
+            }
 
             var locations = GetItemLocationsMethod.Invoke(item.Database.DataManager.DataSource, new object[] { item.ID });
             bool Is(string check) => (bool)ItemLocationsExtensions.GetMethod(check).Invoke(null, new[] { locations });

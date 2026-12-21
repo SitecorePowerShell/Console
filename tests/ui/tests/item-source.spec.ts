@@ -15,6 +15,14 @@ const itemSourceScript = fs.readFileSync(
   "utf-8"
 );
 
+// Resource files came in Sitecore 10.1, the API that says which source holds an item in 10.3
+function expectedSources(major: number, minor: number) {
+  const v = major * 100 + minor;
+  if (v < 1001) return { created: "Database", stock: "Database" };
+  if (v < 1003) return { created: "Unknown", stock: "Unknown" };
+  return { created: "Database", stock: "Resource" };
+}
+
 async function waitForConsoleReady(page: Page) {
   await page.waitForFunction(
     () => {
@@ -61,9 +69,13 @@ for (const site of sites) {
       });
 
       const output = await page.locator(".terminal-output").innerText();
-      expect(output).toMatch(/Created:\s+Database/);
-      expect(output).toMatch(/Template:\s+Resource/);
-      expect(output).toMatch(/Initialized:\s+Resource/);
+      const version = output.match(/^Sitecore:\s+(\d+)\.(\d+)/m);
+      expect(version, "Sitecore version line").not.toBeNull();
+      const [major, minor] = [Number(version![1]), Number(version![2])];
+      const expected = expectedSources(major, minor);
+      expect(output).toMatch(new RegExp(`Created:\\s+${expected.created}`));
+      expect(output).toMatch(new RegExp(`Template:\\s+${expected.stock}`));
+      expect(output).toMatch(new RegExp(`Initialized:\\s+${expected.stock}`));
       expect(output).not.toMatch(/\[\[;/);
     });
   });
